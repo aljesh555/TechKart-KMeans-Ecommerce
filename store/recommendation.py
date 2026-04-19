@@ -1,153 +1,113 @@
 """
-TechKart Recommendation Engine
-================================
-Content-based filtering using TF-IDF + cosine similarity for text fields
-and structured comparison for specifications and price.
+TechKart Recommendation Engine — K-Means Clustering
+=====================================================
+Groups products into clusters based on feature vectors built from
+price, category, and tags. Products in the same cluster as the
+viewed product are recommended, ranked by Euclidean distance
+to the viewed product within the cluster.
 
-Weights:
-    Tags          → 30%
-    Name          → 20%
-    Description   → 20%
-    Specifications → 20%
-    Price         → 10%
+Features used:
+    - Price (min-max normalized)
+    - Category (one-hot encoded)
+    - Tags (TF-IDF vectorized)
 """
 
+import numpy as np
+from sklearn.cluster import KMeans
 from sklearn.feature_extraction.text import TfidfVectorizer
-from sklearn.metrics.pairwise import cosine_similarity
+from sklearn.preprocessing import MinMaxScaler
+from scipy.sparse import hstack
 from .models import Product
 
 
-# ── Helpers ───────────────────────────────────────────────────────────────────
-
-def _text_similarity(text_a: str, text_b: str) -> float:
-    """
-    Compute cosine similarity between two text strings using TF-IDF.
-    Returns a float between 0.0 and 1.0.
-    """
-    text_a = (text_a or "").strip()
-    text_b = (text_b or "").strip()
-
-    # If either text is empty, no similarity
-    if not text_a or not text_b:
-        return 0.0
-
-    try:
-        vectorizer = TfidfVectorizer()
-        tfidf_matrix = vectorizer.fit_transform([text_a, text_b])
-        score = cosine_similarity(tfidf_matrix[0], tfidf_matrix[1])[0][0]
-        return float(score)
-    except Exception:
-        return 0.0
-
-
-def _spec_similarity(specs_a: dict, specs_b: dict) -> float:
-    """
-    Compare two specification dicts by matching key-value pairs.
-    Score = matching pairs / total unique pairs across both dicts.
-    Returns a float between 0.0 and 1.0.
-    """
-    if not specs_a or not specs_b:
-        return 0.0
-
-    # Normalize keys and values to lowercase strings for fair comparison
-    def normalize(specs):
-        return {
-            str(k).lower().strip(): str(v).lower().strip()
-            for k, v in specs.items()
-        }
-
-    a = normalize(specs_a)
-    b = normalize(specs_b)
-
-    all_keys = set(a.keys()) | set(b.keys())
-    if not all_keys:
-        return 0.0
-
-    matches = sum(
-        1 for key in all_keys
-        if key in a and key in b and a[key] == b[key]
-    )
-
-    return matches / len(all_keys)
-
-
-def _price_similarity(price_a, price_b, all_prices: list) -> float:
-    """
-    Compute normalized price proximity.
-    Products with similar prices score close to 1.0.
-    Returns a float between 0.0 and 1.0.
-    """
-    if not all_prices or len(all_prices) < 2:
-        return 1.0
-
-    price_range = float(max(all_prices) - min(all_prices))
-
-    if price_range == 0:
-        return 1.0
-
-    diff = abs(float(price_a) - float(price_b))
-    return 1.0 - (diff / price_range)
-
-
-# ── Main Function ─────────────────────────────────────────────────────────────
-
 def get_recommendations(product: Product, count: int = 4) -> list:
     """
-    Return the top `count` recommended products for the given product,
-    ranked by weighted similarity score.
+    Return the top `count` recommended products using K-Means clustering.
 
-    Weights:
-        tags          → 30%
-        name          → 20%
-        description   → 20%
-        specifications → 20%
-        price         → 10%
+    Steps:
+        1. Build feature vectors for all products (price + category + tags)
+        2. Run K-Means to group products into clusters
+        3. Find the cluster of the current product
+        4. Rank same-cluster products by Euclidean distance
+        5. Return the closest `count` products
     """
 
-    # Fetch all other products (exclude the current one)
-    candidates = Product.objects.exclude(id=product.id).select_related('category')
+    all_products = list(Product.objects.select_related('category').all())
 
-    if not candidates.exists():
+    if len(all_products) < 2:
         return []
 
-    # Precompute all prices for normalization
-    all_prices = list(candidates.values_list('price', flat=True))
-    all_prices.append(product.price)
+    product_ids = [p.id for p in all_products]
 
-    scored = []
+    try:
+        source_index = product_ids.index(product.id)
+    except ValueError:
+        return []
 
-    for candidate in candidates:
+    # ── 1. Price Feature (Min-Max Normalized) ─────────────────────────────
+    prices = np.array([[float(p.price)] for p in all_products])
+    scaler = MinMaxScaler()
+    price_features = scaler.fit_transform(prices)
 
-        # ── 1. Tags similarity (30%) ──────────────────────────────────────────
-        tag_score = _text_similarity(product.tags, candidate.tags)
+    # ── 2. Category Feature (One-Hot Encoded) ─────────────────────────────
+    category_ids = list({p.category_id for p in all_products})
+    category_ids.sort()
+    cat_index_map = {cid: i for i, cid in enumerate(category_ids)}
+    num_categories = len(category_ids)
 
-        # ── 2. Name similarity (20%) ──────────────────────────────────────────
-        name_score = _text_similarity(product.name, candidate.name)
+    category_features = np.zeros((len(all_products), num_categories))
+    for i, p in enumerate(all_products):
+        category_features[i][cat_index_map[p.category_id]] = 1.0
 
-        # ── 3. Description similarity (20%) ───────────────────────────────────
-        desc_score = _text_similarity(product.description, candidate.description)
+    # ── 3. Tags Feature (TF-IDF Vectorized) ───────────────────────────────
+    tag_texts = [p.tags if p.tags else "" for p in all_products]
+    tfidf = TfidfVectorizer()
+    tag_features = tfidf.fit_transform(tag_texts)
 
-        # ── 4. Specifications similarity (20%) ────────────────────────────────
-        spec_score = _spec_similarity(
-            product.specifications,
-            candidate.specifications
-        )
+    # ── 4. Combine All Features ───────────────────────────────────────────
+    combined_features = hstack([
+        price_features,
+        category_features,
+        tag_features,
+    ]).toarray()
 
-        # ── 5. Price similarity (10%) ─────────────────────────────────────────
-        price_score = _price_similarity(product.price, candidate.price, all_prices)
+    # ── 5. K-Means Clustering ─────────────────────────────────────────────
+    n_products = len(all_products)
+    k = max(2, min(n_products // 3, 8))
 
-        # ── Weighted total ────────────────────────────────────────────────────
-        total_score = (
-            tag_score   * 0.30 +
-            name_score  * 0.20 +
-            desc_score  * 0.20 +
-            spec_score  * 0.20 +
-            price_score * 0.10
-        )
+    kmeans = KMeans(n_clusters=k, random_state=42, n_init=10)
+    labels = kmeans.fit_predict(combined_features)
 
-        scored.append((candidate, round(total_score, 4)))
+    # ── 6. Find Same-Cluster Products ─────────────────────────────────────
+    source_cluster = labels[source_index]
+    source_vector = combined_features[source_index]
 
-    # Sort by score descending, return top `count`
-    scored.sort(key=lambda x: x[1], reverse=True)
+    candidates = []
+    for i, p in enumerate(all_products):
+        if i == source_index:
+            continue
+        if labels[i] == source_cluster:
+            distance = np.linalg.norm(source_vector - combined_features[i])
+            candidates.append((p, distance))
 
-    return [product for product, score in scored[:count]]
+    # ── 7. If not enough in same cluster, add nearest from other clusters ─
+    if len(candidates) < count:
+        for i, p in enumerate(all_products):
+            if i == source_index:
+                continue
+            if labels[i] != source_cluster:
+                distance = np.linalg.norm(source_vector - combined_features[i])
+                candidates.append((p, distance))
+
+    # ── 8. Sort by Distance (closest = most similar) ──────────────────────
+    candidates.sort(key=lambda x: x[1])
+    top = candidates[:count]
+
+    # ── 9. Convert Distance to Similarity Percentage (0-100) ──────────────
+    if top:
+        max_dist = max(d for _, d in top) if len(top) > 1 else top[0][1]
+        if max_dist == 0:
+            return [(p, 100) for p, _ in top]
+        return [(p, round(max(0, 100 * (1 - d / (max_dist * 1.5))))) for p, d in top]
+
+    return []

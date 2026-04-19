@@ -7,6 +7,7 @@ from django.utils.decorators import method_decorator
 from django.contrib import messages
 from django.views import View
 from .models import Category, Product, Cart, CartItem, Order, OrderItem
+from .recommendation import get_recommendations
 
 
 # ─── HELPER FUNCTIONS ────────────────────────────────────────────────────────
@@ -18,42 +19,6 @@ def get_cart_count(request):
         if cart:
             return cart.get_item_count()
     return 0
-
-
-def compute_match_score(source, candidate):
-    """
-    Scores how similar candidate is to source product.
-    Tags match      = up to 50 pts
-    Same category   = 20 pts
-    Price proximity = up to 20 pts
-    Name overlap    = up to 10 pts
-    Total           = 100 pts max
-    """
-    score = 0
-
-    src_tags  = {t.strip().lower() for t in source.tags.split(',')    if t.strip()} if source.tags    else set()
-    cand_tags = {t.strip().lower() for t in candidate.tags.split(',') if t.strip()} if candidate.tags else set()
-
-    if src_tags:
-        score += (len(src_tags & cand_tags) / len(src_tags)) * 50
-
-    if source.category_id == candidate.category_id:
-        score += 20
-
-    if source.price and float(source.price) > 0:
-        diff = abs(float(source.price) - float(candidate.price)) / float(source.price)
-        if diff <= 1.0:
-            score += max(0, 20 * (1 - diff))
-
-    common = {
-        w for w in (
-            set(source.name.lower().split()) & set(candidate.name.lower().split())
-        ) if len(w) > 2
-    }
-    if common:
-        score += min(10, len(common) * 5)
-
-    return round(min(score, 100))
 
 
 # ─── HOME ────────────────────────────────────────────────────────────────────
@@ -120,36 +85,20 @@ class ProductListView(View):
 
 class ProductDetailView(View):
     """
-    Renders product detail page with content-based recommendations.
-    Scores candidate products using compute_match_score() and shows top 4.
+    Renders product detail page with K-Means clustering recommendations.
+    Uses the recommendation engine to find similar products in the same cluster.
     """
 
     def get(self, request, product_id):
         product   = get_object_or_404(Product, id=product_id)
         tags_list = [t.strip() for t in product.tags.split(',')] if product.tags else []
 
-        src_tags  = {t.strip().lower() for t in product.tags.split(',') if t.strip()} if product.tags else set()
-        tag_query = Q()
-        for tag in src_tags:
-            tag_query |= Q(tags__icontains=tag)
-
-        candidates = (
-            Product.objects
-            .filter(Q(category=product.category) | tag_query)
-            .exclude(id=product.id)
-            .distinct()
-        )
-
-        scored = sorted(
-            [(c, compute_match_score(product, c)) for c in candidates],
-            key=lambda x: x[1],
-            reverse=True
-        )[:4]
+        recommended = get_recommendations(product, count=4)
 
         return render(request, 'store/product_detail.html', {
             'product':              product,
             'tags_list':            tags_list,
-            'recommended_products': scored,
+            'recommended_products': recommended,
             'cart_count':           get_cart_count(request),
         })
 

@@ -1,10 +1,10 @@
-# TechKart - E-Commerce Platform with Intelligent Recommendation System
+# TechKart - E-Commerce Platform with K-Means Clustering Recommendation System
 
-A full-featured Django-based e-commerce web application for tech products, featuring **content-based product recommendations**, secure authentication, cart management, and order processing.
+A full-featured Django-based e-commerce web application for tech products, featuring **K-Means clustering-based product recommendations**, secure authentication, cart management, and order processing.
 
 ![Python](https://img.shields.io/badge/Python-3.12-blue)
 ![Django](https://img.shields.io/badge/Django-5.x-green)
-![scikit--learn](https://img.shields.io/badge/scikit--learn-ML-orange)
+![scikit--learn](https://img.shields.io/badge/scikit--learn-K--Means-orange)
 
 ---
 
@@ -15,13 +15,11 @@ A full-featured Django-based e-commerce web application for tech products, featu
 - [Project Structure](#project-structure)
 - [Setup & Installation](#setup--installation)
 - [Algorithms in Detail](#algorithms-in-detail)
-  - [1. Content-Based Recommendation (Heuristic Scoring)](#1-content-based-recommendation-heuristic-scoring)
-  - [2. TF-IDF + Cosine Similarity Recommendation Engine](#2-tf-idf--cosine-similarity-recommendation-engine)
-  - [3. Search Algorithm (Multi-Field OR Query)](#3-search-algorithm-multi-field-or-query)
-  - [4. Cart Management (Upsert Pattern)](#4-cart-management-upsert-pattern)
-  - [5. Price Snapshot Algorithm](#5-price-snapshot-algorithm)
-  - [6. Authentication & Security](#6-authentication--security)
-  - [7. Candidate Pre-Filtering (Dynamic Query Building)](#7-candidate-pre-filtering-dynamic-query-building)
+  - [1. K-Means Clustering Recommendation Engine](#1-k-means-clustering-recommendation-engine)
+  - [2. Search Algorithm (Multi-Field OR Query)](#2-search-algorithm-multi-field-or-query)
+  - [3. Cart Management (Upsert Pattern)](#3-cart-management-upsert-pattern)
+  - [4. Price Snapshot Algorithm](#4-price-snapshot-algorithm)
+  - [5. Authentication & Security](#5-authentication--security)
 - [Database Models](#database-models)
 - [API Endpoints](#api-endpoints)
 
@@ -30,7 +28,7 @@ A full-featured Django-based e-commerce web application for tech products, featu
 ## Features
 
 - **Product Catalog** with categories, tags, search, and filtering
-- **Intelligent Recommendations** using content-based filtering (heuristic + ML)
+- **K-Means Clustering Recommendations** — groups similar products into clusters using ML
 - **Shopping Cart** with add, update quantity, and remove operations
 - **Dual Checkout** — cart checkout and "Buy Now" direct purchase
 - **Order Management** with status tracking (pending, confirmed, delivered, cancelled)
@@ -45,7 +43,7 @@ A full-featured Django-based e-commerce web application for tech products, featu
 | Layer | Technology |
 |-------|-----------|
 | Backend | Python 3.12, Django 5.x |
-| ML/NLP | scikit-learn (TF-IDF, Cosine Similarity) |
+| ML | scikit-learn (K-Means, TF-IDF), NumPy, SciPy |
 | Database | SQLite (development) |
 | Frontend | Django Templates, HTML/CSS |
 | Auth | Django built-in auth (PBKDF2 + SHA256) |
@@ -64,7 +62,7 @@ techkart/
 ├── store/                 # Main application
 │   ├── models.py          # 7 data models
 │   ├── views.py           # 16 class-based views
-│   ├── recommendation.py  # ML recommendation engine
+│   ├── recommendation.py  # K-Means recommendation engine
 │   ├── urls.py            # URL routing
 │   ├── admin.py           # Admin configuration
 │   └── templates/store/   # HTML templates
@@ -86,7 +84,7 @@ source myenv/bin/activate  # Linux/Mac
 # myenv\Scripts\activate   # Windows
 
 # Install dependencies
-pip install django scikit-learn pillow
+pip install -r requirements.txt
 
 # Run migrations
 python manage.py migrate
@@ -102,184 +100,191 @@ python manage.py runserver
 
 ## Algorithms in Detail
 
-### 1. Content-Based Recommendation (Heuristic Scoring)
-
-**File:** `store/views.py` — `compute_match_score()`
-
-This is the **primary recommendation algorithm** used on product detail pages. It uses a hand-crafted multi-signal scoring system to rank product similarity.
-
-#### How It Works
-
-The algorithm evaluates each candidate product against the currently viewed product across **4 dimensions**, producing a score from **0 to 100**:
-
-```
-Total Score = Tag Match (50) + Category Match (20) + Price Proximity (20) + Name Overlap (10)
-```
-
-#### Signal Breakdown
-
-| Signal | Max Points | Algorithm | Formula |
-|--------|-----------|-----------|---------|
-| **Tag Overlap** | 50 pts | Set intersection ratio | `(|tags_source ∩ tags_candidate| / |tags_source|) × 50` |
-| **Category Match** | 20 pts | Exact match boolean | `20 if same category, else 0` |
-| **Price Proximity** | 20 pts | Linear decay function | `max(0, 20 × (1 - |price_diff| / source_price))` |
-| **Name Overlap** | 10 pts | Word intersection (len > 2) | `min(10, |common_words| × 5)` |
-
-#### Algorithm Pseudocode
-
-```
-function compute_match_score(source, candidate):
-    score = 0
-    
-    # Step 1: Tag Similarity (Jaccard-like, 50 pts max)
-    src_tags  = lowercase_split(source.tags, ',')
-    cand_tags = lowercase_split(candidate.tags, ',')
-    if src_tags is not empty:
-        overlap_ratio = |src_tags ∩ cand_tags| / |src_tags|
-        score += overlap_ratio × 50
-    
-    # Step 2: Category Match (20 pts)
-    if source.category == candidate.category:
-        score += 20
-    
-    # Step 3: Price Proximity (Linear Decay, 20 pts max)
-    if source.price > 0:
-        relative_diff = |source.price - candidate.price| / source.price
-        if relative_diff <= 1.0:   # within 100% price range
-            score += max(0, 20 × (1 - relative_diff))
-    
-    # Step 4: Name Word Overlap (10 pts max)
-    common_words = words_in_common(source.name, candidate.name, min_length=3)
-    score += min(10, |common_words| × 5)
-    
-    return min(score, 100)
-```
-
-#### Example Scoring
-
-For a source product: **"Sony WH-1000XM5 Headphones"** (₹29,999, Category: Audio, Tags: "bluetooth, wireless, noise-cancelling, sony")
-
-| Candidate | Tags Match | Category | Price | Name | **Total** |
-|-----------|-----------|----------|-------|------|-----------|
-| Sony WH-1000XM4 | 37.5 (3/4) | 20 | 18.3 | 10 | **85** |
-| JBL Tune 750 | 25.0 (2/4) | 20 | 16.7 | 0 | **62** |
-| Samsung Galaxy S24 | 0 (0/4) | 0 | 6.7 | 0 | **7** |
-
-#### How Products are Selected
-
-1. **Pre-filter**: Build a dynamic OR query matching any tag OR same category
-2. **Score**: Run `compute_match_score()` on every candidate
-3. **Rank**: Sort by score descending
-4. **Select**: Take top 4 products
-
----
-
-### 2. TF-IDF + Cosine Similarity Recommendation Engine
+### 1. K-Means Clustering Recommendation Engine
 
 **File:** `store/recommendation.py` — `get_recommendations()`
 
-An advanced **ML-powered recommendation engine** using Natural Language Processing (NLP) techniques for deeper text analysis.
+This is the **core recommendation algorithm** used on product detail pages. It uses **K-Means Clustering** — an unsupervised machine learning algorithm — to group products into clusters based on their features, then recommends products from the same cluster.
 
-#### How It Works
+#### What is K-Means Clustering?
 
-Uses **TF-IDF (Term Frequency-Inverse Document Frequency)** vectorization combined with **Cosine Similarity** to measure text similarity across multiple product attributes.
-
-#### Weighted Score Formula
+K-Means is an unsupervised ML algorithm that partitions data into **K groups (clusters)** where each data point belongs to the cluster with the nearest centroid (center point).
 
 ```
-Total Score = (Tag_sim × 0.30) + (Name_sim × 0.20) + (Desc_sim × 0.20) 
-            + (Spec_sim × 0.20) + (Price_sim × 0.10)
+Algorithm:
+1. Choose K (number of clusters)
+2. Randomly initialize K centroids
+3. REPEAT until convergence:
+   a. ASSIGN each data point to nearest centroid (Euclidean distance)
+   b. UPDATE each centroid = mean of all points assigned to it
+4. Return cluster assignments
 ```
 
-| Component | Weight | Algorithm |
-|-----------|--------|-----------|
-| Tags Similarity | 30% | TF-IDF + Cosine Similarity |
-| Name Similarity | 20% | TF-IDF + Cosine Similarity |
-| Description Similarity | 20% | TF-IDF + Cosine Similarity |
-| Specification Similarity | 20% | Key-Value Pair Intersection |
-| Price Similarity | 10% | Min-Max Normalized Proximity |
+#### Feature Engineering (How Products Become Vectors)
 
-#### Sub-Algorithm 1: TF-IDF Text Similarity
+Each product is converted into a **numerical feature vector** using three types of features:
 
-```
-function text_similarity(text_a, text_b):
-    # TF-IDF converts text to numerical vectors based on word importance
-    # TF  = (word count in document) / (total words in document)
-    # IDF = log(total documents / documents containing word)
-    
-    vectorizer = TfidfVectorizer()
-    tfidf_matrix = vectorizer.fit_transform([text_a, text_b])
-    
-    # Cosine Similarity measures angle between two vectors
-    # cos(θ) = (A · B) / (||A|| × ||B||)
-    # Range: 0.0 (completely different) to 1.0 (identical)
-    
-    return cosine_similarity(tfidf_matrix[0], tfidf_matrix[1])
-```
+| Feature | Method | Purpose |
+|---------|--------|---------|
+| **Price** | Min-Max Normalization | Groups products with similar price ranges |
+| **Category** | One-Hot Encoding | Groups products from the same category |
+| **Tags** | TF-IDF Vectorization | Groups products with similar keywords/attributes |
 
-**Why TF-IDF over simple word matching?**
-- Weights **rare/specific words** higher (e.g., "OLED" matters more than "the")
-- Handles **synonyms and context** better than exact matching
-- Industry-standard for text similarity in recommendation systems
-
-#### Sub-Algorithm 2: Specification Similarity (Jaccard-like)
+##### Feature 1: Price (Min-Max Normalization)
 
 ```
-function spec_similarity(specs_a, specs_b):
-    # Normalize all keys and values to lowercase
-    a = normalize(specs_a)  # {"ram": "8gb", "storage": "256gb"}
-    b = normalize(specs_b)  # {"ram": "8gb", "battery": "5000mah"}
-    
-    all_keys = keys(a) ∪ keys(b)           # {"ram", "storage", "battery"}
-    matches  = count where a[k] == b[k]     # 1 (ram: 8gb)
-    
-    return matches / |all_keys|              # 1/3 = 0.333
+normalized_price = (price - min_price) / (max_price - min_price)
+
+Example:
+  Prices: [999, 15999, 29999, 49999, 89999]
+  min = 999, max = 89999, range = 89000
+  
+  ₹15,999 → (15999 - 999) / 89000 = 0.169
+  ₹49,999 → (49999 - 999) / 89000 = 0.551
+  ₹89,999 → (89999 - 999) / 89000 = 1.000
 ```
 
-#### Sub-Algorithm 3: Price Similarity (Min-Max Normalization)
+**Why normalize?** Without normalization, price (which can range from 100 to 100,000) would dominate over other features. Min-Max scaling brings all values to [0, 1].
+
+##### Feature 2: Category (One-Hot Encoding)
 
 ```
-function price_similarity(price_a, price_b, all_prices):
-    # Global normalization using entire catalog's price range
-    price_range = max(all_prices) - min(all_prices)
-    
-    if price_range == 0:
-        return 1.0  # all products same price
-    
-    # Linear proximity score
-    return 1.0 - (|price_a - price_b| / price_range)
+Categories: [Smartphones, Laptops, Audio, Accessories]
+
+Smartphone product → [1, 0, 0, 0]
+Laptop product     → [0, 1, 0, 0]
+Audio product      → [0, 0, 1, 0]
+Accessory product  → [0, 0, 0, 1]
 ```
 
-**Why global normalization?**
-- A ₹1,000 difference means different things for ₹500 vs ₹50,000 products
-- Using the full catalog range provides **context-aware** price comparison
+**Why one-hot?** Categories are nominal (no ordering). One-hot encoding prevents the algorithm from assuming "Laptops > Smartphones" numerically.
 
-#### Complete Pipeline
+##### Feature 3: Tags (TF-IDF Vectorization)
+
+**TF-IDF (Term Frequency - Inverse Document Frequency)** converts text tags into weighted numerical vectors.
+
+```
+TF(word, document)  = count(word in document) / total_words_in_document
+IDF(word, all_docs) = log(total_documents / documents_containing_word)
+TF-IDF = TF × IDF
+
+Example:
+  Product 1 tags: "bluetooth, wireless, noise-cancelling"
+  Product 2 tags: "bluetooth, wired, studio"
+  Product 3 tags: "5g, smartphone, wireless"
+  
+  "bluetooth" appears in 2/3 docs → IDF = log(3/2) = 0.405
+  "noise-cancelling" appears in 1/3 docs → IDF = log(3/1) = 1.099
+  
+  → "noise-cancelling" gets HIGHER weight (more distinctive)
+  → "bluetooth" gets LOWER weight (more common)
+```
+
+**Why TF-IDF?** It emphasizes **rare, distinctive** tags over common ones. A tag like "OLED" is more informative than "electronics".
+
+#### Combined Feature Vector
+
+All three features are **concatenated** into a single vector per product:
+
+```
+Product Vector = [price_normalized | category_one_hot | tag_tfidf_vector]
+                  ↑ 1 value         ↑ N values         ↑ M values
+
+Example (simplified):
+  Samsung Galaxy S24 = [0.55 | 1,0,0,0 | 0.3,0.0,0.8,0.4,0.0,...]
+  OnePlus 12         = [0.48 | 1,0,0,0 | 0.3,0.0,0.7,0.5,0.0,...]
+  Sony WH-1000XM5    = [0.33 | 0,0,1,0 | 0.0,0.9,0.0,0.0,0.6,...]
+```
+
+#### Choosing K (Number of Clusters)
+
+```python
+k = max(2, min(total_products // 3, 8))
+```
+
+| Total Products | K | Reasoning |
+|---------------|---|-----------|
+| 6 | 2 | Minimum 2 clusters |
+| 12 | 4 | 12 / 3 = 4 |
+| 21 | 7 | 21 / 3 = 7 |
+| 30+ | 8 | Capped at 8 to avoid over-segmentation |
+
+#### How Recommendations are Generated
 
 ```
 function get_recommendations(product, count=4):
-    candidates = all products except current product
-    all_prices = prices of all products (for normalization)
-    
-    for each candidate:
-        tag_score   = TF-IDF_similarity(product.tags, candidate.tags)
-        name_score  = TF-IDF_similarity(product.name, candidate.name)  
-        desc_score  = TF-IDF_similarity(product.description, candidate.description)
-        spec_score  = spec_similarity(product.specs, candidate.specs)
-        price_score = price_similarity(product.price, candidate.price, all_prices)
+
+    # STEP 1: Feature Engineering
+    for each product in catalog:
+        price_feature    = MinMaxScale(product.price)        # [0, 1]
+        category_feature = OneHotEncode(product.category)    # [0,0,1,0,...]
+        tag_feature      = TF-IDF(product.tags)              # [0.3,0.8,...]
         
-        total = tag_score×0.30 + name_score×0.20 + desc_score×0.20 
-              + spec_score×0.20 + price_score×0.10
-        
-        scored.append((candidate, total))
+        feature_vector = concatenate(price, category, tags)
     
-    sort scored by total descending
-    return top `count` products
+    # STEP 2: K-Means Clustering
+    k = max(2, min(n_products / 3, 8))
+    kmeans = KMeans(n_clusters=k)
+    cluster_labels = kmeans.fit_predict(all_feature_vectors)
+    
+    # STEP 3: Find Same-Cluster Products
+    source_cluster = cluster_labels[current_product]
+    candidates = products where cluster == source_cluster
+    
+    # STEP 4: Rank by Euclidean Distance Within Cluster
+    for each candidate in same cluster:
+        distance = ||source_vector - candidate_vector||₂
+        # Euclidean distance: sqrt(Σ(aᵢ - bᵢ)²)
+    
+    # STEP 5: Fallback — If Not Enough in Cluster
+    if |candidates| < count:
+        add products from OTHER clusters (sorted by distance)
+    
+    # STEP 6: Convert Distance to Similarity Score
+    similarity = max(0, 100 × (1 - distance / (max_distance × 1.5)))
+    
+    sort by distance ascending (closest = most similar)
+    return top `count` products with similarity scores
+```
+
+#### Visual Example
+
+```
+Cluster Visualization (simplified 2D):
+
+    Price ↑
+     high │         ● Laptop A
+          │       ● Laptop B     ← Cluster 2 (Laptops)
+          │         ● Laptop C
+          │
+     mid  │  ★ Phone A                    
+          │    ● Phone B          ← Cluster 1 (Phones)  ★ = current product
+          │  ● Phone C
+          │
+     low  │              ● Earbuds A
+          │            ● Earbuds B    ← Cluster 3 (Audio)
+          │              ● Earbuds C
+          └──────────────────────────→ Tags
+
+    Viewing "Phone A" (★):
+    Recommendations = Phone B (closest), Phone C (next closest)
+    from Cluster 1, ranked by Euclidean distance to ★
+```
+
+#### Actual Test Results
+
+```
+Input: Samsung Galaxy S24
+Recommendations:
+  1. OnePlus 12         → 67% match (same cluster — phones)
+  2. Apple iPhone 15    → 58% match (same cluster — phones)
+  3. Google Pixel 8     → 56% match (same cluster — phones)
+  4. Samsung Galaxy Watch 6 → 33% match (nearest from other cluster)
 ```
 
 ---
 
-### 3. Search Algorithm (Multi-Field OR Query)
+### 2. Search Algorithm (Multi-Field OR Query)
 
 **File:** `store/views.py` — `ProductListView`
 
@@ -317,7 +322,7 @@ WHERE LOWER(name) LIKE LOWER('%query%')
 
 ---
 
-### 4. Cart Management (Upsert Pattern)
+### 3. Cart Management (Upsert Pattern)
 
 **File:** `store/views.py` — `AddToCartView`, `UpdateCartView`
 
@@ -365,7 +370,7 @@ Computed in Python via generator expression — recalculated on every request (n
 
 ---
 
-### 5. Price Snapshot Algorithm
+### 4. Price Snapshot Algorithm
 
 **File:** `store/views.py` — `CheckoutView`
 
@@ -394,7 +399,7 @@ function checkout(cart, shipping_info):
 
 ---
 
-### 6. Authentication & Security
+### 5. Authentication & Security
 
 **File:** `store/views.py` — `RegisterView`, `LoginView`
 
@@ -443,37 +448,6 @@ function login(username, password):
 | Role Separation | Staff users blocked from customer login |
 | Error Messages | Generic "Invalid credentials" (prevents user enumeration) |
 | Cart Isolation | `cart__user=request.user` filter prevents cross-user access |
-
----
-
-### 7. Candidate Pre-Filtering (Dynamic Query Building)
-
-**File:** `store/views.py` — `ProductDetailView`
-
-Before running the scoring algorithm, candidates are pre-filtered to reduce the search space.
-
-```
-function get_candidates(product):
-    # Parse product tags
-    tags = split_and_lowercase(product.tags)
-    
-    # Build dynamic OR query for each tag
-    tag_query = empty
-    for each tag in tags:
-        tag_query = tag_query OR tags__icontains(tag)
-    
-    # Combine: same category OR any matching tag
-    candidates = Product.filter(
-        category == product.category  OR  tag_query
-    ).exclude(product.id).distinct()
-    
-    return candidates
-```
-
-**Why Pre-filter?**
-- Avoids scoring every product in the database (O(n) → O(k) where k << n)
-- `distinct()` prevents duplicate results when a product matches multiple tags
-- Ensures recommendations are at least category-relevant or tag-relevant
 
 ---
 
@@ -530,7 +504,7 @@ function get_candidates(product):
 | GET | `/categories/` | CategoryListView | No | All categories |
 | GET | `/category/<id>/` | CategoryProductsView | No | Products in category |
 | GET | `/products/` | ProductListView | No | All products + search |
-| GET | `/product/<id>/` | ProductDetailView | No | Product detail + recommendations |
+| GET | `/product/<id>/` | ProductDetailView | No | Product detail + K-Means recommendations |
 | GET | `/add-to-cart/<id>/` | AddToCartView | Yes | Add product to cart |
 | GET | `/cart/` | ViewCartView | Yes | View cart |
 | POST | `/update-cart/<id>/` | UpdateCartView | Yes | Update cart item quantity |
